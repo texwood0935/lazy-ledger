@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">懒账本</string>
+    <string name="notification_listener_label">懒账本 · 自动记账通知监听</string>
+    <string name="accessibility_service_label">懒账本 · 微信/支付宝商户名补全</string>
+    <string name="accessibility_service_description">仅限定监听微信与支付宝的「支付成功 / 账单详情」页面，用于读取通知栏隐藏的商户名并自动分类；不读取聊天记录、不监听其他应用、不上传屏幕内容。</string>
+</resources>
