@@ -70,4 +70,51 @@ class ScheduleAndCsvTest {
         val clean = com.lazyledger.app.ui.components.MarkdownSanitizer.toPlainText(raw)
         assertEquals("今日净支出 CN¥44.11\n• 零碎消费：2笔\n提醒", clean)
     }
+
+    @Test
+    fun sliceForSchedule_scopesDailyWeeklyMonthlyAndHandlesMidnightDoze() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        fun txAt(id: Long, y: Int, m: Int, d: Int, h: Int, min: Int, sim: Boolean = false) = TransactionEntity(
+            id = id,
+            amountMinor = 1000L,
+            currency = CurrencyCode.CNY,
+            merchant = "商户$id",
+            category = ExpenseCategory.DINING_CONVENIENCE,
+            channel = PaymentChannel.WECHAT_PAY,
+            timestampEpochMs = ZonedDateTime.of(y, m, d, h, min, 0, 0, zone).toInstant().toEpochMilli(),
+            isSimulated = sim
+        )
+
+        val all = listOf(
+            txAt(1L, 2026, 11, 20, 12, 0), // Nov 20
+            txAt(2L, 2026, 12, 20, 12, 0), // Dec 20
+            txAt(3L, 2026, 12, 28, 13, 21), // Dec 28
+            txAt(4L, 2026, 12, 29, 11, 34), // Dec 29
+            txAt(5L, 2026, 12, 30, 11, 33), // Dec 30
+            txAt(6L, 2026, 12, 30, 20, 35), // Dec 30
+            txAt(7L, 2026, 12, 30, 21, 0, sim = true) // Dec 30 simulated (must be excluded)
+        )
+
+        // 1. DAILY at 2026-12-30 22:00 -> ONLY Dec 30 real txs (5, 6)
+        val eveningNow = ZonedDateTime.of(2026, 12, 30, 22, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val dailyEvening = LedgerContextBuilder.sliceForSchedule(all, ScheduleFrequency.DAILY, eveningNow, zone)
+        assertEquals(listOf(5L, 6L), dailyEvening.transactions.map { it.id })
+        assertTrue(dailyEvening.periodLabel.contains("2026-12-30"))
+
+        // 2. DAILY triggered just past midnight at 2026-12-31 00:01 -> summarizes Dec 30 full day (5, 6), NOT Dec 28/29!
+        val midnightNow = ZonedDateTime.of(2026, 12, 31, 0, 1, 0, 0, zone).toInstant().toEpochMilli()
+        val dailyMidnight = LedgerContextBuilder.sliceForSchedule(all, ScheduleFrequency.DAILY, midnightNow, zone)
+        assertEquals(listOf(5L, 6L), dailyMidnight.transactions.map { it.id })
+        assertTrue(dailyMidnight.periodLabel.contains("2026-12-30"))
+
+        // 3. WEEKLY_SUNDAY at 2026-12-30 20:00 -> Dec 24..30 (3, 4, 5, 6; excludes Dec 20 and Nov 20)
+        val weekly = LedgerContextBuilder.sliceForSchedule(all, ScheduleFrequency.WEEKLY_SUNDAY, eveningNow, zone)
+        assertEquals(listOf(3L, 4L, 5L, 6L), weekly.transactions.map { it.id })
+
+        // 4. MONTHLY_FIRST on 2027-01-01 09:00 -> full Dec 2026 (2, 3, 4, 5, 6; excludes Nov 20)
+        val janFirst = ZonedDateTime.of(2027, 1, 1, 9, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val monthly = LedgerContextBuilder.sliceForSchedule(all, ScheduleFrequency.MONTHLY_FIRST, janFirst, zone)
+        assertEquals(listOf(2L, 3L, 4L, 5L, 6L), monthly.transactions.map { it.id })
+        assertTrue(monthly.periodLabel.contains("2026年12月"))
+    }
 }

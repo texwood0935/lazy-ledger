@@ -27,20 +27,31 @@ class AiScheduledReportWorker(
         if (!task.enabled) return Result.success()
 
         val prefs = app.preferencesRepository.preferencesFlow.first()
-        val transactions = app.database.transactionDao().getConfirmedOnce()
+        val nowMs = System.currentTimeMillis()
+        val allConfirmed = app.database.transactionDao().getConfirmedOnce()
+        val slice = LedgerContextBuilder.sliceForSchedule(
+            allTransactions = allConfirmed,
+            frequency = task.frequency,
+            nowEpochMs = nowMs
+        )
+        val scopedTransactions = slice.transactions
         val secret = when (task.provider) {
             AiProvider.CLOUD_AGY, AiProvider.CLOUD_CODEX -> app.secretStore.getCloudBridgeToken()
             AiProvider.DEEPSEEK -> app.secretStore.getDeepSeekApiKey()
             AiProvider.GEMINI -> app.secretStore.getGeminiApiKey()
         }
 
-        val summary = if (secret.isNotBlank()) {
+        val summary = if (scopedTransactions.isEmpty()) {
+            "**统计区间：${slice.periodLabel}**\n\n该区间内暂无已确认收支记录（零消费），稳稳守住了钱包，继续保持轻松节奏！"
+        } else if (secret.isNotBlank()) {
             val contextSummary = LedgerContextBuilder.buildAnonymizedSummary(
-                transactions = transactions,
+                transactions = scopedTransactions,
                 displayCurrency = prefs.displayCurrency,
-                jpyToCnyRate = prefs.jpyToCnyRate
+                jpyToCnyRate = prefs.jpyToCnyRate,
+                periodLabel = slice.periodLabel,
+                nowEpochMs = nowMs
             )
-            val fullPrompt = "$contextSummary\n\n【定时分析任务：${task.title}】\n${task.promptGoal}"
+            val fullPrompt = "$contextSummary\n\n【定时分析任务：${task.title}】\n请严格只针对「${slice.periodLabel}」区间内的账单进行分析：${task.promptGoal}"
             when (
                 val res = app.aiGatewayClient.ask(
                     provider = task.provider,
@@ -56,11 +67,11 @@ class AiScheduledReportWorker(
                     if (runAttemptCount < 2) {
                         return Result.retry()
                     }
-                    "【定时任务降级本地摘要】云端暂不可达（${res.message}）。\n" +
+                    "【定时任务降级本地摘要 · ${slice.periodLabel}】云端暂不可达（${res.message}）。\n" +
                         LocalInsightEngine.runScheduledTaskPreview(
                             taskTitle = task.title,
                             promptGoal = task.promptGoal,
-                            transactions = transactions,
+                            transactions = scopedTransactions,
                             displayCurrency = prefs.displayCurrency,
                             jpyToCnyRate = prefs.jpyToCnyRate,
                             provider = task.provider
@@ -68,14 +79,15 @@ class AiScheduledReportWorker(
                 }
             }
         } else {
-            LocalInsightEngine.runScheduledTaskPreview(
-                taskTitle = task.title,
-                promptGoal = task.promptGoal,
-                transactions = transactions,
-                displayCurrency = prefs.displayCurrency,
-                jpyToCnyRate = prefs.jpyToCnyRate,
-                provider = task.provider
-            )
+            "【统计区间：${slice.periodLabel}】\n" +
+                LocalInsightEngine.runScheduledTaskPreview(
+                    taskTitle = task.title,
+                    promptGoal = task.promptGoal,
+                    transactions = scopedTransactions,
+                    displayCurrency = prefs.displayCurrency,
+                    jpyToCnyRate = prefs.jpyToCnyRate,
+                    provider = task.provider
+                )
         }
 
         taskDao.recordRun(task.id, System.currentTimeMillis(), summary)

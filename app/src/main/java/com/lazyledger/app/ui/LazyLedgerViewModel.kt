@@ -781,17 +781,36 @@ class LazyLedgerViewModel(
     fun testRunScheduledTask(task: AiScheduledTaskEntity) {
         viewModelScope.launch {
             val state = uiState.value
+            val nowMs = System.currentTimeMillis()
+            val slice = LedgerContextBuilder.sliceForSchedule(
+                allTransactions = state.confirmedTransactions,
+                frequency = task.frequency,
+                nowEpochMs = nowMs
+            )
+            val scopedTxs = slice.transactions
+
+            if (scopedTxs.isEmpty()) {
+                val emptySummary = "**统计区间：${slice.periodLabel}**\n\n该区间内暂无已确认收支记录（零消费），稳稳守住了钱包，继续保持轻松节奏！"
+                taskDao.recordRun(task.id, nowMs, emptySummary)
+                val pushed = ReportNotificationHelper.showReportNotification(appContext, task, emptySummary)
+                _snackbarEvents.emit(
+                    if (pushed) "「${slice.periodLabel}」暂无消费，已推送零支出小结" else "「${slice.periodLabel}」暂无消费记录"
+                )
+                return@launch
+            }
+
             val secret = secretFor(task.provider)
             if (secret.isBlank()) {
-                val preview = LocalInsightEngine.runScheduledTaskPreview(
-                    taskTitle = task.title,
-                    promptGoal = task.promptGoal,
-                    transactions = state.confirmedTransactions,
-                    displayCurrency = state.preferences.displayCurrency,
-                    jpyToCnyRate = state.preferences.jpyToCnyRate,
-                    provider = task.provider
-                )
-                taskDao.recordRun(task.id, System.currentTimeMillis(), preview)
+                val preview = "【统计区间：${slice.periodLabel}】\n" +
+                    LocalInsightEngine.runScheduledTaskPreview(
+                        taskTitle = task.title,
+                        promptGoal = task.promptGoal,
+                        transactions = scopedTxs,
+                        displayCurrency = state.preferences.displayCurrency,
+                        jpyToCnyRate = state.preferences.jpyToCnyRate,
+                        provider = task.provider
+                    )
+                taskDao.recordRun(task.id, nowMs, preview)
                 val pushed = ReportNotificationHelper.showReportNotification(appContext, task, preview)
                 _snackbarEvents.emit(
                     if (pushed) "试跑完成并已推送通知栏（本地预览）" else "试跑完成（本地预览；开启通知权限后可收推送）"
@@ -799,13 +818,15 @@ class LazyLedgerViewModel(
                 return@launch
             }
 
-            _aiRuntime.update { it.copy(isBusy = true, statusBanner = "正在试跑定时任务「${task.title}」…") }
+            _aiRuntime.update { it.copy(isBusy = true, statusBanner = "正在试跑「${task.title}」（${slice.periodLabel}）…") }
             val summaryPayload = LedgerContextBuilder.buildAnonymizedSummary(
-                transactions = state.confirmedTransactions,
+                transactions = scopedTxs,
                 displayCurrency = state.preferences.displayCurrency,
-                jpyToCnyRate = state.preferences.jpyToCnyRate
+                jpyToCnyRate = state.preferences.jpyToCnyRate,
+                periodLabel = slice.periodLabel,
+                nowEpochMs = nowMs
             )
-            val prompt = "$summaryPayload\n\n【定时分析任务：${task.title}】\n${task.promptGoal}"
+            val prompt = "$summaryPayload\n\n【定时分析任务：${task.title}】\n请严格只针对「${slice.periodLabel}」区间内的账单进行分析：${task.promptGoal}"
             when (
                 val res = aiClient.ask(
                     provider = task.provider,
