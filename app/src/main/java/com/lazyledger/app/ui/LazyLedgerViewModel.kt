@@ -632,10 +632,19 @@ class LazyLedgerViewModel(
         val state = uiState.value
         val provider = state.preferences.activeAiProvider
         val secret = secretFor(provider)
+        val nowMs = System.currentTimeMillis()
+        val detectedSlice = LedgerContextBuilder.sliceForQuestion(
+            allTransactions = state.confirmedTransactions,
+            question = "$displayUserText $promptInstruction",
+            nowEpochMs = nowMs
+        )
+        val targetTxs = detectedSlice?.transactions ?: state.confirmedTransactions.filter { !it.isSimulated }
         val contextSummary = LedgerContextBuilder.buildAnonymizedSummary(
-            transactions = state.confirmedTransactions,
+            transactions = targetTxs,
             displayCurrency = state.preferences.displayCurrency,
-            jpyToCnyRate = state.preferences.jpyToCnyRate
+            jpyToCnyRate = state.preferences.jpyToCnyRate,
+            periodLabel = detectedSlice?.periodLabel,
+            nowEpochMs = nowMs
         )
         val userMsgId = System.currentTimeMillis()
         _aiRuntime.update {
@@ -837,8 +846,9 @@ class LazyLedgerViewModel(
                 )
             ) {
                 is AiCallResult.Success -> {
-                    taskDao.recordRun(task.id, System.currentTimeMillis(), res.text)
-                    val pushed = ReportNotificationHelper.showReportNotification(appContext, task, res.text)
+                    val reportWithHeader = "**统计区间：${slice.periodLabel}（共 ${scopedTxs.size} 笔）**\n\n${res.text}"
+                    taskDao.recordRun(task.id, System.currentTimeMillis(), reportWithHeader)
+                    val pushed = ReportNotificationHelper.showReportNotification(appContext, task, reportWithHeader)
                     _aiRuntime.update { it.copy(isBusy = false, statusBanner = "「${task.title}」试跑完成") }
                     _snackbarEvents.emit(
                         if (pushed) "真 AI 试跑完成，已推送系统通知栏" else "真 AI 试跑完成（开启通知权限后可推送摘要）"

@@ -200,7 +200,9 @@ fun CurrencyTogglePill(
                     text = code.code,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (active) Color.White else InkSecondary
+                    color = if (active) Color.White else InkSecondary,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

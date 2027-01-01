@@ -47,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,8 +90,16 @@ import com.lazyledger.app.ui.theme.tabular
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+private enum class OverviewPeriod(val label: String) {
+    TODAY("当天"),
+    MONTH("当月"),
+    YEAR("当年"),
+    ALL("总计")
+}
 
 @Composable
 fun OverviewScreen(
@@ -105,6 +114,7 @@ fun OverviewScreen(
 ) {
     var showRateDialog by remember { mutableStateOf(false) }
     var showQuickAddDialog by remember { mutableStateOf(false) }
+    var selectedPeriod by rememberSaveable { mutableStateOf(OverviewPeriod.MONTH) }
 
     val screenshotPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -112,7 +122,26 @@ fun OverviewScreen(
         if (uri != null) onPickScreenshot(uri)
     }
 
-    val txs = uiState.confirmedTransactions
+    val allTxs = uiState.confirmedTransactions
+    val zoneId = remember { ZoneId.systemDefault() }
+    val todayDate = LocalDate.now(zoneId)
+    val periodSubtitle = remember(selectedPeriod, todayDate) {
+        when (selectedPeriod) {
+            OverviewPeriod.TODAY -> "%02d月%02d日".format(todayDate.monthValue, todayDate.dayOfMonth)
+            OverviewPeriod.MONTH -> "${todayDate.year}年${todayDate.monthValue}月"
+            OverviewPeriod.YEAR -> "${todayDate.year}年"
+            OverviewPeriod.ALL -> "累计"
+        }
+    }
+    val txs = remember(allTxs, selectedPeriod, todayDate, zoneId) {
+        val startMs = when (selectedPeriod) {
+            OverviewPeriod.TODAY -> todayDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
+            OverviewPeriod.MONTH -> todayDate.withDayOfMonth(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+            OverviewPeriod.YEAR -> todayDate.withDayOfYear(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+            OverviewPeriod.ALL -> Long.MIN_VALUE
+        }
+        if (startMs == Long.MIN_VALUE) allTxs else allTxs.filter { it.timestampEpochMs >= startMs }
+    }
     val expenseTxs = remember(txs) { txs.filter { it.type == TransactionType.EXPENSE } }
     val incomeTxs = remember(txs) { txs.filter { it.type == TransactionType.INCOME } }
     val prefs = uiState.preferences
@@ -272,38 +301,84 @@ fun OverviewScreen(
             }
         }
 
-        // 主汇总卡片（双币折算 + 小额零碎占比）
+        // 主汇总卡片（时间维度切换 + 双币折算 + 小额零碎占比）
         item {
             KakeiboCard {
+                // 当天 / 当月 / 当年 / 总计 切换胶囊
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(WashiSurfaceVariant)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    OverviewPeriod.entries.forEach { period ->
+                        val active = period == selectedPeriod
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (active) Color.White else Color.Transparent)
+                                .clickable { selectedPeriod = period }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = period.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) MatchaPrimary else InkSecondary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // 标签行（左：统计维度标题，右：JPY/CNY 切换胶囊，绝不被大金额挤压）
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(
-                            text = if (incomeTxs.isNotEmpty()) "净支出（支出 − 收款/AA回款）" else "累计折算支出",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = InkSecondary
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        val headlineAmount = if (incomeTxs.isNotEmpty()) netExpenseDisplay else totalExpenseDisplay
-                        val formattedHeadline = if (headlineAmount < BigDecimal.ZERO) {
-                            "+${CurrencyConverter.formatMajor(headlineAmount.abs(), displayCurrency)}"
+                    Text(
+                        text = if (incomeTxs.isNotEmpty()) {
+                            "$periodSubtitle · 净支出（扣回款）"
                         } else {
-                            CurrencyConverter.formatMajor(headlineAmount, displayCurrency)
-                        }
-                        Text(
-                            text = formattedHeadline,
-                            style = MaterialTheme.typography.displaySmall.tabular(),
-                            color = if (headlineAmount < BigDecimal.ZERO) MatchaPrimary else InkPrimary
-                        )
-                    }
+                            "$periodSubtitle · 折算支出"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = InkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
                     CurrencyTogglePill(
                         selected = displayCurrency,
                         onSelect = onSelectCurrency
                     )
                 }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // 独占整行的大号金额，大额消费也清爽不折行
+                val headlineAmount = if (incomeTxs.isNotEmpty()) netExpenseDisplay else totalExpenseDisplay
+                val formattedHeadline = if (headlineAmount < BigDecimal.ZERO) {
+                    "+${CurrencyConverter.formatMajor(headlineAmount.abs(), displayCurrency)}"
+                } else {
+                    CurrencyConverter.formatMajor(headlineAmount, displayCurrency)
+                }
+                Text(
+                    text = formattedHeadline,
+                    style = MaterialTheme.typography.displaySmall.tabular(),
+                    color = if (headlineAmount < BigDecimal.ZERO) MatchaPrimary else InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
 
                 if (incomeTxs.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -324,7 +399,9 @@ fun OverviewScreen(
                                     text = CurrencyConverter.formatMajor(totalExpenseDisplay, displayCurrency),
                                     style = MaterialTheme.typography.titleMedium.tabular(),
                                     fontWeight = FontWeight.SemiBold,
-                                    color = InkPrimary
+                                    color = InkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -336,12 +413,20 @@ fun OverviewScreen(
                                 .padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             Column {
-                                Text("收款 / AA回款（${incomeTxs.size}笔）", style = MaterialTheme.typography.labelMedium, color = MatchaPrimary)
+                                Text(
+                                    text = "收款 / AA回款（${incomeTxs.size}笔）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MatchaPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 Text(
                                     text = "+${CurrencyConverter.formatMajor(totalIncomeDisplay, displayCurrency)}",
                                     style = MaterialTheme.typography.titleMedium.tabular(),
                                     fontWeight = FontWeight.SemiBold,
-                                    color = MatchaPrimary
+                                    color = MatchaPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -350,55 +435,56 @@ fun OverviewScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // 原币拆分 + 单行汇率调节胶囊
-                Row(
+                // 原币拆分（上下两行，大额金额完整显示不被截断）+ 汇率调节胶囊
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(WashiSurfaceVariant)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
                             text = "原币累计",
                             style = MaterialTheme.typography.labelMedium,
                             color = InkSecondary
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "${CurrencyConverter.formatOriginal(jpyOriginalSum, CurrencyCode.JPY)} · ${CurrencyConverter.formatOriginal(cnyOriginalSum, CurrencyCode.CNY)}",
-                            style = MaterialTheme.typography.titleMedium.tabular(),
-                            color = InkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.White)
+                                .clickable { showRateDialog = true }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SwapHoriz,
+                                contentDescription = "调整汇率",
+                                tint = MatchaPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "100円≈${"%.2f".format(rate * 100)}元",
+                                style = MaterialTheme.typography.labelMedium.tabular(),
+                                color = MatchaPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color.White)
-                            .clickable { showRateDialog = true }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SwapHoriz,
-                            contentDescription = "调整汇率",
-                            tint = MatchaPrimary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "100円≈${"%.2f".format(rate * 100)}元",
-                            style = MaterialTheme.typography.labelMedium.tabular(),
-                            color = MatchaPrimary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "${CurrencyConverter.formatOriginal(jpyOriginalSum, CurrencyCode.JPY)} · ${CurrencyConverter.formatOriginal(cnyOriginalSum, CurrencyCode.CNY)}",
+                        style = MaterialTheme.typography.titleMedium.tabular(),
+                        color = InkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -460,8 +546,8 @@ fun OverviewScreen(
             }
         }
 
-        // 空账本引导卡（真实账本起步状态）
-        if (txs.isEmpty()) {
+        // 空账本引导卡（真实账本起步状态）或当前时间维度暂无记录提示
+        if (allTxs.isEmpty()) {
             item {
                 KakeiboCard {
                     SectionHeader(
@@ -486,6 +572,15 @@ fun OverviewScreen(
                             Text("随手记一笔", color = InkPrimary)
                         }
                     }
+                }
+            }
+        } else if (txs.isEmpty()) {
+            item {
+                KakeiboCard {
+                    SectionHeader(
+                        title = "${selectedPeriod.label}暂无收支记录",
+                        subtitle = "可点击上方「当月 / 当年 / 总计」切换统计区间，或点右上角随时记一笔。"
+                    )
                 }
             }
         } else {

@@ -116,5 +116,11 @@ class ScheduleAndCsvTest {
         val monthly = LedgerContextBuilder.sliceForSchedule(all, ScheduleFrequency.MONTHLY_FIRST, janFirst, zone)
         assertEquals(listOf(2L, 3L, 4L, 5L, 6L), monthly.transactions.map { it.id })
         assertTrue(monthly.periodLabel.contains("2026年12月"))
+
+        // 5. Chat question detector ("今天花了多少" -> Dec 30 only; "昨天" -> Dec 29 only)
+        val qToday = LedgerContextBuilder.sliceForQuestion(all, "今天花了多少钱？", eveningNow, zone)
+        assertEquals(listOf(5L, 6L), qToday?.transactions?.map { it.id })
+        val qYesterday = LedgerContextBuilder.sliceForQuestion(all, "昨天外卖花了多少", eveningNow, zone)
+        assertEquals(listOf(4L), qYesterday?.transactions?.map { it.id })
     }
 }

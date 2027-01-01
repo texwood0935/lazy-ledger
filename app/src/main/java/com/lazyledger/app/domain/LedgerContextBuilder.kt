@@ -101,6 +101,70 @@ object LedgerContextBuilder {
         )
     }
 
+    /**
+     * Optional period detector for free-form AI chat questions ("今天花了多少" / "昨天" / "本周" / "本月" / "今年").
+     * Returns null when the question is general (all history).
+     */
+    fun sliceForQuestion(
+        allTransactions: List<TransactionEntity>,
+        question: String,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): ScheduledPeriodSlice? {
+        val q = question.trim()
+        val nowZdt = Instant.ofEpochMilli(nowEpochMs).atZone(zoneId)
+        val today = nowZdt.toLocalDate()
+
+        val (label, startMs, endMs) = when {
+            listOf("昨天", "昨日").any { q.contains(it) } -> {
+                val target = today.minusDays(1)
+                Triple(
+                    "${fullDateFmt.format(target)}（昨日全天）",
+                    target.atStartOfDay(zoneId).toInstant().toEpochMilli(),
+                    today.atStartOfDay(zoneId).toInstant().toEpochMilli() - 1L
+                )
+            }
+
+            listOf("今天", "今日", "当天").any { q.contains(it) } -> {
+                Triple(
+                    "${fullDateFmt.format(today)}（今日）",
+                    today.atStartOfDay(zoneId).toInstant().toEpochMilli(),
+                    nowEpochMs
+                )
+            }
+
+            listOf("本周", "这周", "近7天", "周报").any { q.contains(it) } -> {
+                val startDate = today.minusDays(6)
+                Triple(
+                    "${shortDateFmt.format(startDate)} ~ ${shortDateFmt.format(today)}（近7天）",
+                    startDate.atStartOfDay(zoneId).toInstant().toEpochMilli(),
+                    nowEpochMs
+                )
+            }
+
+            listOf("本月", "这个月", "当月").any { q.contains(it) } -> {
+                Triple(
+                    "${today.year}年${today.monthValue}月（本月至今）",
+                    today.withDayOfMonth(1).atStartOfDay(zoneId).toInstant().toEpochMilli(),
+                    nowEpochMs
+                )
+            }
+
+            listOf("今年", "当年", "年度").any { q.contains(it) } -> {
+                Triple(
+                    "${today.year}年（今年至今）",
+                    today.withDayOfYear(1).atStartOfDay(zoneId).toInstant().toEpochMilli(),
+                    nowEpochMs
+                )
+            }
+
+            else -> return null
+        }
+
+        val scoped = allTransactions.filter { !it.isSimulated && it.timestampEpochMs in startMs..endMs }
+        return ScheduledPeriodSlice(label, startMs, endMs, scoped)
+    }
+
     fun buildAnonymizedSummary(
         transactions: List<TransactionEntity>,
         displayCurrency: CurrencyCode,

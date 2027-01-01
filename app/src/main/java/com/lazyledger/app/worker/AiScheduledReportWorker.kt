@@ -61,7 +61,7 @@ class AiScheduledReportWorker(
                     userPrompt = fullPrompt
                 )
             ) {
-                is AiCallResult.Success -> res.text
+                is AiCallResult.Success -> "**统计区间：${slice.periodLabel}（共 ${scopedTransactions.size} 笔）**\n\n${res.text}"
                 is AiCallResult.Error -> {
                     Log.w(TAG, "Scheduled AI call failed for task $taskId: ${res.message}")
                     if (runAttemptCount < 2) {
